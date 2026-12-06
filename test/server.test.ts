@@ -97,6 +97,7 @@ describe("async Claude MCP server", () => {
       permissionMode: "bypassPermissions",
       allowDangerouslySkipPermissions: true,
     });
+    expect(fake.calls[0].options?.allowedTools).toContain("TodoWrite");
 
     const status = await client.callTool({
       name: "claude-status",

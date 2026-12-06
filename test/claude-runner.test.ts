@@ -1,4 +1,4 @@
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKMessage, SDKResultSuccess } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import {
   ClaudeRunner,
@@ -39,6 +39,59 @@ describe("ClaudeRunner", () => {
     await vi.waitFor(() => expect(store.require(session.id).status).toBe("completed"));
 
     expect(store.require(session.id).result?.text).toBe("done");
+  });
+
+  it("records an SDK result marked as an error before stream disposal", async () => {
+    const store = new SessionStore();
+    const session = store.create({ prompt: "first" });
+    const [result] = successResult("claude-session", "partial result");
+    const failedResult: SDKResultSuccess = {
+      ...result,
+      is_error: true,
+      permission_denials: [
+        {
+          tool_name: "Bash",
+          tool_use_id: "unchecked-tool",
+          tool_input: { command: "pwd" },
+          auto_mode_unchecked: "no_verdict",
+        },
+      ],
+    };
+    const queryFactory = () => streamWithFailingCleanup(failedResult);
+    const runner = new ClaudeRunner(store, { permissionMode: "auto" }, { queryFactory });
+
+    runner.start(session.id, "first");
+
+    await vi.waitFor(() =>
+      expect(store.require(session.id)).toMatchObject({
+        status: "failed",
+        error: "Claude auto mode could not check tool actions for Bash.",
+      }),
+    );
+    expect(store.require(session.id).result).toBeUndefined();
+  });
+
+  it.each([
+    [undefined, "0"],
+    ["1", "1"],
+  ])("passes fork subagent setting %s to the SDK as %s", async (configured, expected) => {
+    vi.stubEnv("CLAUDE_CODE_FORK_SUBAGENT", configured);
+    vi.stubEnv("ASYNC_CLAUDE_TEST_INHERITED_ENV", "inherited");
+    const store = new SessionStore();
+    const session = store.create({ prompt: "first" });
+    const queryFactory = vi.fn((_input: ClaudeQueryInput) => emptyMessages());
+    const runner = new ClaudeRunner(store, { permissionMode: "default" }, { queryFactory });
+
+    try {
+      runner.start(session.id, "first");
+      await vi.waitFor(() => expect(queryFactory).toHaveBeenCalledOnce());
+      expect(queryFactory.mock.calls[0][0].options?.env).toMatchObject({
+        CLAUDE_CODE_FORK_SUBAGENT: expected,
+        ASYNC_CLAUDE_TEST_INHERITED_ENV: "inherited",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("keeps a continued turn cancellable while the preceding completion event drains", async () => {
@@ -101,7 +154,7 @@ async function* streamWithFailingCleanup(message: SDKMessage): AsyncIterable<SDK
   }
 }
 
-function successResult(sessionId: string, result: string): SDKMessage[] {
+function successResult(sessionId: string, result: string): SDKResultSuccess[] {
   return [
     {
       type: "result",
@@ -118,6 +171,6 @@ function successResult(sessionId: string, result: string): SDKMessage[] {
       permission_denials: [],
       uuid: crypto.randomUUID(),
       session_id: sessionId,
-    } as unknown as SDKMessage,
+    } as unknown as SDKResultSuccess,
   ];
 }

@@ -57,7 +57,9 @@ Every Claude run receives an in-process MCP server with two tools:
 - `report_status`: replaces the current todo list and optionally records the current focus;
 - `report_problem`: appends a risk, blocker, or failure for the caller.
 
-The tools only update session state and send best-effort MCP logging notifications. They do not block Claude waiting for the caller. Native `TodoWrite` calls are also captured when present in the Agent SDK message stream.
+The tools only update session state and send best-effort MCP logging notifications. They do not block Claude waiting for the caller. The server enables `TodoWrite` across models and also captures its calls from the Agent SDK message stream.
+
+Claude Code can also load MCP servers from its settings. The SDK's result size limits apply to tools from those servers.
 
 ## Permissions
 
@@ -70,6 +72,14 @@ export ASYNC_CLAUDE_MCP_PERMISSION_MODE=default
 ```
 
 Accepted values are `default`, `acceptEdits`, `bypassPermissions`, `plan`, `dontAsk`, and `auto`.
+
+The MCP server runs Claude in the background and provides no interactive approval prompt. In modes that require approvals, the SDK can deny a tool call, including read-only Git commands in repositories it considers untrusted. When Bash is sandboxed, the SDK requires the sandbox setting `autoAllowBashIfSandboxed` for sandboxing to grant automatic approval.
+
+By default in `auto` mode, the SDK fails a turn if it cannot check an action. The `claude-status` tool reports the failed turn and its error.
+
+## Subagents
+
+Fork subagents are disabled by default. Set `CLAUDE_CODE_FORK_SUBAGENT=1` in the MCP server's environment to enable them. When fork is disabled, subagents wait for their own subagents by default.
 
 ## Run
 

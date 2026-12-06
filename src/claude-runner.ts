@@ -17,6 +17,7 @@ import {
 const STATUS_SERVER_NAME = "async_claude_status";
 const STATUS_TOOL_NAME = `mcp__${STATUS_SERVER_NAME}__report_status`;
 const PROBLEM_TOOL_NAME = `mcp__${STATUS_SERVER_NAME}__report_problem`;
+const NATIVE_TODO_TOOL_NAME = "TodoWrite";
 
 const todoSchema = z.object({
   content: z.string().min(1).describe("A concise description of the task."),
@@ -91,12 +92,16 @@ export class ClaudeRunner {
           cwd: session.cwd,
           model: session.model,
           effort: session.effort,
+          env: {
+            ...process.env,
+            CLAUDE_CODE_FORK_SUBAGENT: process.env.CLAUDE_CODE_FORK_SUBAGENT ?? "0",
+          },
           permissionMode: this.config.permissionMode,
           allowDangerouslySkipPermissions:
             this.config.permissionMode === "bypassPermissions" ? true : undefined,
           resume,
           mcpServers: { [STATUS_SERVER_NAME]: reporter },
-          allowedTools: [STATUS_TOOL_NAME, PROBLEM_TOOL_NAME],
+          allowedTools: [STATUS_TOOL_NAME, PROBLEM_TOOL_NAME, NATIVE_TODO_TOOL_NAME],
           systemPrompt: {
             type: "preset",
             preset: "claude_code",
@@ -196,7 +201,7 @@ export class ClaudeRunner {
     if (message.type !== "assistant") return;
 
     for (const block of message.message.content) {
-      if (block.type !== "tool_use" || block.name !== "TodoWrite") continue;
+      if (block.type !== "tool_use" || block.name !== NATIVE_TODO_TOOL_NAME) continue;
       const input = block.input as { todos?: unknown };
       const parsed = z.array(todoSchema).safeParse(input.todos);
       if (parsed.success) this.store.reportStatus(sessionId, { todos: parsed.data });
@@ -204,7 +209,7 @@ export class ClaudeRunner {
   }
 
   private async finishFromResult(sessionId: string, result: SDKResultMessage): Promise<void> {
-    if (result.subtype === "success") {
+    if (result.subtype === "success" && !result.is_error) {
       const completed = this.store.complete(sessionId, {
         text: result.result,
         durationMs: result.duration_ms,
@@ -217,9 +222,20 @@ export class ClaudeRunner {
       return;
     }
 
-    const error = result.errors.join("\n").trim() || `Claude ended with ${result.subtype}.`;
+    const error = result.subtype === "success"
+      ? this.describeResultError(result)
+      : result.errors.join("\n").trim() || `Claude ended with ${result.subtype}.`;
     const failed = this.store.fail(sessionId, error);
     await this.emit({ type: "failed", session: failed });
+  }
+
+  private describeResultError(result: SDKResultMessage): string {
+    const uncheckedTools = result.permission_denials
+      .filter((denial) => denial.auto_mode_unchecked)
+      .map((denial) => denial.tool_name);
+    return uncheckedTools.length > 0
+      ? `Claude auto mode could not check tool actions for ${uncheckedTools.join(", ")}.`
+      : "Claude returned a result marked as an error.";
   }
 
   private async emit(event: RunnerEvent): Promise<void> {
